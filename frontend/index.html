@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>URL Shortener</title>
+  <style>
+    body { font-family: Arial; margin: 100px; }
+    input { width: 400px; padding: 8px; }
+    button { padding: 8px 16px; }
+    #result { margin-top: 20px; }
+  </style>
+</head>
+<body>
+
+  <h2>URL Shortener</h2>
+
+  <input type="text" id="urlInput" placeholder="Enter URL here" />
+  <button onclick="shorten()">Shorten</button>
+
+  <div id="result"></div>
+
+  <script>
+    async function shorten() {
+      const url = document.getElementById("urlInput").value;
+
+      const response = await fetch("/api/shorten", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ url })
+      });
+
+      if (!response.ok) {
+        document.getElementById("result").innerHTML =
+          "Invalid URL or server error.";
+        return;
+      }
+
+      const data = await response.json();
+
+      document.getElementById("result").innerHTML =
+        `<a href="${data.short_url}" target="_blank">
+           ${data.short_url}
+         </a>`;
+    }
+  </script>
+
+</body>
+</html>
