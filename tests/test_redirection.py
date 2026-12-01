@@ -39,6 +39,7 @@ def test_redirection():
 if __name__ == "__main__":
     try:
         test_redirection()
-        print("\n✅ Redirection & Caching tests passed!")
+        print("\nPASS: redirection & caching tests passed")
     except Exception as e:
-        print(f"\n❌ Test failed: {e}")
+        print(f"\nFAIL: {e}")
+        raise SystemExit(1)
