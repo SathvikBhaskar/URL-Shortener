@@ -23,7 +23,7 @@ def test_overflow():
     print(f"Unique IDs: {unique_ids}")
     
     assert unique_ids == 5000, "Duplicate IDs found during overflow test!"
-    print("✅ Snowflake Overflow Test Passed!")
+    print("PASS: snowflake overflow test passed")
 
 if __name__ == "__main__":
     test_overflow()

@@ -38,6 +38,7 @@ def run_tests():
 if __name__ == "__main__":
     try:
         run_tests()
-        print("\n✅ All logic tests passed!")
+        print("\nPASS: all logic tests passed")
     except Exception as e:
-        print(f"\n❌ Test failed: {e}")
+        print(f"\nFAIL: {e}")
+        raise SystemExit(1)
