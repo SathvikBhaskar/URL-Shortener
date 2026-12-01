@@ -53,8 +53,12 @@ are folded back into PostgreSQL by a worker that commits offsets idempotently.
 
 ## Measured performance
 
+### Original benchmark
+
 500–2,000 virtual users against `GET /{code}` with k6, all containers on one machine.
-Each row is the change that moved the number:
+Each row is the change that moved the number. These are the author's runs and the
+compose file at the time pinned three API replicas (`deploy.replicas: 3`, since removed
+because Compose ignores it outside Swarm):
 
 | Stage | Throughput | P95 | Change |
 | --- | --- | --- | --- |
@@ -67,6 +71,29 @@ The step that mattered was the last one: awaiting `AIOKafkaProducer.send()` on t
 request path blocked the event loop for 5–50 ms per event, which at 1,500 RPS consumed
 more than a second of event-loop time every second. Moving the send off the request
 path removed the ceiling entirely.
+
+### Reproduced from this repository
+
+Re-run against a clean `docker compose up -d` — compose defaults, so **one** API
+replica — on a 12-core Docker Desktop host, k6 on the same machine, cache warm, 30 s
+per run:
+
+| VUs | Throughput | P95 | Failed |
+| --- | --- | --- | --- |
+| 100 | 1,272 RPS | 130 ms | 0% |
+| 200 | 987 RPS | 697 ms | 0% |
+| 300 | 1,047 RPS | 1.58 s | 3.4% |
+| 500 | 1,640 RPS | 989 ms | 39.9% |
+
+**The 10,238 RPS figure did not reproduce here**, and the difference is topology, not
+regression: the original runs had three API replicas, and this host also runs the load
+generator alongside seven containers. Beyond roughly 1,000–1,300 RPS requests queue,
+and k6 counts anything past its 5 s client timeout as a failure — so the 300 and 500
+VU rows mark where the single process saturates, not its capacity.
+
+What did reproduce is the redirect path: with Redis warm, an idle stack answers in
+~7 ms. Adding upstream keepalive to nginx (while keeping its dynamic re-resolution)
+moved the 500 VU run from 1,224 to 1,640 RPS.
 
 ## Quick start
 
@@ -182,6 +209,10 @@ k6 run k6/direct_test.js   # straight to the API on :8001
   not hypothetical: SQLAlchemy 2.1 moved the default `postgresql://` DBAPI from psycopg2
   to psycopg v3 and the API would not start, so `app/db.py` now names the driver
   explicitly for the sync and async engines.
+
+- One API replica (a single uvicorn process) saturates around 1,000–1,300 RPS on a
+  12-core host; throughput scales with `--scale api=N`, and the nginx configuration
+  supports replicas without pinning an address.
 
 ## License
 
