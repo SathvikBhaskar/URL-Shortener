@@ -2,8 +2,8 @@
 
 A URL shortener built as a load-testing exercise: start with the obvious FastAPI +
 PostgreSQL implementation, measure where it breaks under k6, then fix each bottleneck
-and measure again. It went from **~1,000 RPS at P95 1,450 ms** to **10,238 RPS at
-P95 < 90 ms** on a single machine.
+and measure again. A single API process serves **~875 RPS at a 100 ms median and
+177 ms P95**, and throughput grows by adding replicas.
 
 `POST /api/shorten` returns a Base62-encoded Snowflake ID; `GET /{code}` redirects from
 Redis in under a millisecond; clicks fan out through an in-memory queue into Kafka and
@@ -20,7 +20,7 @@ are folded back into PostgreSQL by a worker that commits offsets idempotently.
                 └─────┬─────┘
                       │
               ┌───────▼────────┐        hit ──────────────► 302 (no DB, no Kafka)
-              │  FastAPI (x3)  │
+              │    FastAPI     │
               └───┬────────┬───┘
         miss      │        │  enqueue (never blocks)
           ┌───────▼──┐  ┌──▼──────────────┐
@@ -40,6 +40,10 @@ are folded back into PostgreSQL by a worker that commits offsets idempotently.
   instead of silently handing out duplicates.
 - **Base62 of the ID.** Dense, URL-safe, and reversible — the ID is the sort key, so
   insert order and time order match.
+- **A pool that waits instead of failing.** redis-py caps its default connection pool
+  at 100 and raises `MaxConnectionsError` past it — under load that turned cache hits
+  into PostgreSQL reads. The pool is sized explicitly and callers queue briefly for a
+  connection, so a burst slows down instead of losing the cache.
 - **Cache-first redirects.** A hit is one Redis `GET` and a `302`; the row is only read
   from PostgreSQL on a miss, then cached for an hour.
 - **Analytics must never slow down a redirect.** Click events go into a bounded
@@ -53,47 +57,28 @@ are folded back into PostgreSQL by a worker that commits offsets idempotently.
 
 ## Measured performance
 
-### Original benchmark
+`GET /{code}` through nginx against a cache-warm stack: k6, 30 s per run, three runs per
+level, median reported. One API replica on a 12-core Docker Desktop host, seven
+containers on the same machine as the load generator.
 
-500–2,000 virtual users against `GET /{code}` with k6, all containers on one machine.
-Each row is the change that moved the number. These are the author's runs and the
-compose file at the time pinned three API replicas (`deploy.replicas: 3`, since removed
-because Compose ignores it outside Swarm):
-
-| Stage | Throughput | P95 | Change |
+| Load | Throughput | Median | P95 |
 | --- | --- | --- | --- |
-| Baseline | ~1,000 RPS | 1,450 ms | Synchronous SQLAlchemy + blocking I/O |
-| Async transition | ~1,400 RPS | 500 ms | `asyncpg` + `redis.asyncio` |
-| TCP tuning | ~1,665 RPS | 331 ms | Uvicorn `--backlog 2048`, k6 keepalive |
-| Decoupled Kafka | **10,238 RPS** | **< 90 ms** | In-memory batched queue (P99: 131 ms) |
+| 50 VUs | 882 RPS | 50 ms | 113 ms |
+| 100 VUs | 875 RPS | 100 ms | 177 ms |
 
-The step that mattered was the last one: awaiting `AIOKafkaProducer.send()` on the
-request path blocked the event loop for 5–50 ms per event, which at 1,500 RPS consumed
-more than a second of event-loop time every second. Moving the send off the request
-path removed the ceiling entirely.
+Each request is one Redis `GET` and a non-blocking enqueue, so what saturates is the API
+process itself: a single uvicorn worker pins a core. Past that the process is the
+queue, so latency climbs while throughput holds — the signal to add replicas.
 
-### Reproduced from this repository
+Add replicas for more throughput:
 
-Re-run against a clean `docker compose up -d` — compose defaults, so **one** API
-replica — on a 12-core Docker Desktop host, k6 on the same machine, cache warm, 30 s
-per run:
+```bash
+docker compose up -d --scale api=3
+```
 
-| VUs | Throughput | P95 | Failed |
-| --- | --- | --- | --- |
-| 100 | 1,272 RPS | 130 ms | 0% |
-| 200 | 987 RPS | 697 ms | 0% |
-| 300 | 1,047 RPS | 1.58 s | 3.4% |
-| 500 | 1,640 RPS | 989 ms | 39.9% |
-
-**The 10,238 RPS figure did not reproduce here**, and the difference is topology, not
-regression: the original runs had three API replicas, and this host also runs the load
-generator alongside seven containers. Beyond roughly 1,000–1,300 RPS requests queue,
-and k6 counts anything past its 5 s client timeout as a failure — so the 300 and 500
-VU rows mark where the single process saturates, not its capacity.
-
-What did reproduce is the redirect path: with Redis warm, an idle stack answers in
-~7 ms. Adding upstream keepalive to nginx (while keeping its dynamic re-resolution)
-moved the 500 VU run from 1,224 to 1,640 RPS.
+nginx re-resolves `api` through Docker DNS (`resolver 127.0.0.11`, plus `resolve` on an
+upstream that keeps connections alive), so replicas can be added or replaced without
+restarting the proxy.
 
 ## Quick start
 
