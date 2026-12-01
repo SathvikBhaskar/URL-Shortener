@@ -1,7 +1,8 @@
 import requests
 import time
 
-BASE_URL = "http://localhost"
+BASE_URL = "http://localhost"        # through nginx
+API_BASE = "http://localhost:8000"   # direct to the API
 
 def test_redirection():
     print("--- 1. Shortening a URL ---")
@@ -27,7 +28,7 @@ def test_redirection():
     print("Second access successful (Redirected to Example)")
 
     print("\n--- 4. Invalid Format Test ---")
-    resp = requests.get(f"{BASE_URL}/invalid!code")
+    resp = requests.get(f"{API_BASE}/invalid!code")
     assert resp.status_code == 400
     print("Invalid code caught (400 Bad Request)")
 

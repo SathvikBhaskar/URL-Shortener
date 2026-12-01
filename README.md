@@ -83,7 +83,7 @@ Then open <http://localhost> for the web form, or use the API directly:
 curl -X POST http://localhost/api/shorten \
   -H 'Content-Type: application/json' \
   -d '{"url": "https://example.com/some/long/path"}'
-# {"short_code":"Ab3xY9zQ1","short_url":"http://localhost:8000/Ab3xY9zQ1"}
+# {"short_code":"Ab3xY9zQ1","short_url":"http://localhost/Ab3xY9zQ1"}
 
 # follow it (302)
 curl -i http://localhost/Ab3xY9zQ1
@@ -93,9 +93,11 @@ curl http://localhost/api/shorten -o /dev/null -w '%{http_code}\n'   # 405 on GE
 curl http://localhost/health
 ```
 
-Services and ports: nginx `80`, API `8000` (internal), PostgreSQL `5432`, Redis `6379`,
-Kafka `9094` (host listener). `docker compose up --scale api=3` runs three API
-replicas; nginx resolves the `api` service name once at startup.
+Services and ports: nginx `80`, API `8000` (published, so `localhost:8000` works
+directly), PostgreSQL `5432`, Redis `6379`, Kafka `9094` (host listener).
+`docker compose up --scale api=3` runs three API replicas; nginx re-resolves the `api`
+service name through Docker's DNS every 10 seconds, so a recreated API container is
+picked up instead of leaving nginx pointed at a dead address.
 
 ## API
 
@@ -149,7 +151,9 @@ python tests/test_logic.py               # 100k IDs: uniqueness + ordering
 python tests/test_snowflake_overflow.py  # sequence rollover under load
 ```
 
-Integration scripts expect the stack from `docker compose up` to be running:
+Integration scripts expect the stack from `docker compose up` to be running. The smoke,
+redirection and cache scripts were run against a clean `docker compose up -d` and all
+three pass; click events written through Kafka reach PostgreSQL as `click_count`.
 
 ```bash
 python tests/smoke_test.py            # shorten + follow a redirect
@@ -174,7 +178,10 @@ k6 run k6/direct_test.js   # straight to the API on :8001
 - Analytics are best-effort: events are dropped when the queue is full or Kafka is
   unreachable, by design.
 - No custom aliases, expiry, or per-user ownership yet — every code is generated.
-- `requirements.txt` is unpinned, so a fresh build resolves the newest releases.
+- `requirements.txt` is unpinned, so a fresh build resolves the newest releases. That is
+  not hypothetical: SQLAlchemy 2.1 moved the default `postgresql://` DBAPI from psycopg2
+  to psycopg v3 and the API would not start, so `app/db.py` now names the driver
+  explicitly for the sync and async engines.
 
 ## License
 

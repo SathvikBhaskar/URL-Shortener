@@ -11,7 +11,7 @@ export const options = {
 
 export default function () {
     // Direct to API — bypass Nginx
-    const res = http.get('http://localhost:8001/MPry83PUhs', { redirects: 0, timeout: '5s' });
+    const res = http.get('http://localhost:8000/MPry83PUhs', { redirects: 0, timeout: '5s' });
     const passed = check(res, { 'status was 302': (r) => r.status === 302 });
     if (!passed) {
         errors.add(1);

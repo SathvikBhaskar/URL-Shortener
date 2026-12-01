@@ -32,6 +32,8 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       KAFKA_TOPIC_ANALYTICS: url_clicks
       INSTANCE_ID: 1
+    ports:
+      - "8000:8000"
     # Scale the API with: docker compose up --scale api=3
     restart: unless-stopped
     depends_on:
