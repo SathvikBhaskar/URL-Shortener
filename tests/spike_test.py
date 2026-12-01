@@ -2,11 +2,11 @@ import requests
 import threading
 import time
 
-BASE_URL = "http://localhost:8000/shorten"
+BASE_URL = "http://localhost:8000/api/shorten"
 
 def hit():
     try:
-        requests.post(BASE_URL, json={"original_url": "http://spike-test.com"}, timeout=5)
+        requests.post(BASE_URL, json={"url": "http://spike-test.com"}, timeout=5)
     except:
         pass
 

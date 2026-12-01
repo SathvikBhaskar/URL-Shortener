@@ -5,9 +5,9 @@ BASE_URL = "http://localhost"
 
 def test_redirection():
     print("--- 1. Shortening a URL ---")
-    payload = {"original_url": "http://example.com"}
-    resp = requests.post(f"{BASE_URL}/shorten", json=payload)
-    assert resp.status_code == 201
+    payload = {"url": "http://example.com"}
+    resp = requests.post(f"{BASE_URL}/api/shorten", json=payload)
+    assert resp.status_code == 200
     short_url = resp.json()["short_url"]
     short_code = short_url.split("/")[-1]
     print(f"Short URL: {short_url}, Code: {short_code}")

@@ -1,27 +1,32 @@
 import requests
-import time
 
 BASE_URL = "http://localhost:8000"
 
+
 def test_shorten():
-    print("Testing /shorten...")
-    resp = requests.post(f"{BASE_URL}/shorten", json={"url": "https://www.google.com"})
-    print(f"Status: {resp.status_code}, Body: {resp.json()}")
+    print("Shortening https://www.google.com ...")
+    resp = requests.post(f"{BASE_URL}/api/shorten", json={"url": "https://www.google.com"})
+    print(f"  status={resp.status_code} body={resp.json()}")
+    resp.raise_for_status()
     return resp.json()["short_code"]
 
-def test_custom(alias):
-    print(f"Testing /custom with alias '{alias}'...")
-    resp = requests.post(f"{BASE_URL}/custom", json={"url": "https://www.openai.com", "alias": alias})
-    print(f"Status: {resp.status_code}, Body: {resp.json()}")
-    return resp.status_code
 
 def test_redirect(short_code):
-    print(f"Testing redirect for {short_code}...")
+    print(f"Following {short_code} ...")
     resp = requests.get(f"{BASE_URL}/{short_code}", allow_redirects=False)
-    print(f"Status: {resp.status_code}, Header Location: {resp.headers.get('Location')}")
+    print(f"  status={resp.status_code} location={resp.headers.get('Location')}")
+    assert resp.status_code == 302
+
+
+def test_unknown_code():
+    print("Requesting a code that does not exist ...")
+    resp = requests.get(f"{BASE_URL}/zzzzzzzzzzzz", allow_redirects=False)
+    print(f"  status={resp.status_code}")
+    assert resp.status_code == 404
+
 
 if __name__ == "__main__":
-    # This script assumes the server is running (e.g., via uvicorn app.main:app locally or via docker)
-    # Since I cannot easily start all services in Docker and wait here, 
-    # I'll just provide this for the user to run or for me to run if I can start a local mock.
-    pass
+    code = test_shorten()
+    test_redirect(code)
+    test_unknown_code()
+    print("\nSmoke test passed.")

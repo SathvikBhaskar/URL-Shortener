@@ -3,7 +3,7 @@ import threading
 
 class Snowflake:
     def __init__(self, machine_id: int):
-        # Issue 3 Check: Guard against machine_id overflow
+        # Guard against machine_id overflow (10 bits)
         if machine_id < 0 or machine_id > 1023:
             raise ValueError("machine_id must be between 0 and 1023 (10 bits)")
             
@@ -35,7 +35,7 @@ class Snowflake:
             if timestamp == self.last_timestamp:
                 self.sequence = (self.sequence + 1) & self.max_sequence
                 if self.sequence == 0:
-                    # Issue 2 Fix: Prevent CPU busy-spin
+                    # Sequence exhausted for this millisecond: wait for the next one
                     while timestamp <= self.last_timestamp:
                         time.sleep(0.0001)
                         timestamp = self._current_millis()

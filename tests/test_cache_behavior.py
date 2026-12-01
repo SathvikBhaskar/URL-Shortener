@@ -8,7 +8,7 @@ def test_cache_groups():
     print("\n--- TEST GROUP 3: Cache Behavior ---")
     
     # Prep: Shorten a URL
-    resp = requests.post(f"{BASE_URL}/shorten", json={"original_url": "http://cache-test.com"})
+    resp = requests.post(f"{BASE_URL}/api/shorten", json={"url": "http://cache-test.com"})
     short_url = resp.json()["short_url"]
     short_code = short_url.split("/")[-1]
     

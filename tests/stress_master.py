@@ -9,12 +9,12 @@ def run_group_1():
     print("\n--- TEST GROUP 1: Input Validation ---")
     
     # 1A: Invalid URL
-    resp = requests.post(f"{BASE_URL}/shorten", json={"original_url": "not-a-url"})
+    resp = requests.post(f"{BASE_URL}/api/shorten", json={"url": "not-a-url"})
     print(f"1A (Invalid URL) -> Code: {resp.status_code}") # Expected 422
     
     # 1B: Long URL
     long_url = "https://example.com/" + "a"*10000
-    resp = requests.post(f"{BASE_URL}/shorten", json={"original_url": long_url})
+    resp = requests.post(f"{BASE_URL}/api/shorten", json={"url": long_url})
     print(f"1B (Long URL - 10k chars) -> Code: {resp.status_code}")
 
 def run_group_2():
@@ -22,7 +22,7 @@ def run_group_2():
     
     print("2A: 1,000 Concurrent Writes...")
     def hit():
-        requests.post(f"{BASE_URL}/shorten", json={"original_url": "https://example.com"})
+        requests.post(f"{BASE_URL}/api/shorten", json={"url": "https://example.com"})
 
     threads = []
     for _ in range(1000):
@@ -47,7 +47,7 @@ def run_group_8_mini():
     print("\n--- TEST GROUP 8 (Mini): Latency Simulation ---")
     start = time.time()
     def hit():
-        requests.post(f"{BASE_URL}/shorten", json={"original_url": "https://example.com"})
+        requests.post(f"{BASE_URL}/api/shorten", json={"url": "https://example.com"})
     
     threads = []
     for _ in range(100):
