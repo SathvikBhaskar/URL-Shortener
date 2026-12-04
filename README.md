@@ -1,13 +1,19 @@
 # URL Shortener
 
-A URL shortener built as a load-testing exercise: start with the obvious FastAPI +
-PostgreSQL implementation, measure where it breaks under k6, then fix each bottleneck
-and measure again. A single API process serves **~875 RPS at a 100 ms median and
-177 ms P95**, and throughput grows by adding replicas.
+A backend performance project built with **FastAPI, PostgreSQL, Redis, and Kafka**.
+It separates the work needed to redirect a user from the work needed to count
+that click.
 
-`POST /api/shorten` returns a Base62-encoded Snowflake ID; `GET /{code}` redirects from
-Redis in under a millisecond; clicks fan out through an in-memory queue into Kafka and
-are folded back into PostgreSQL by a worker that commits offsets idempotently.
+| Engineering decision | Why it matters |
+| --- | --- |
+| [Cache redirects in Redis](app/main.py) | A warm redirect reads Redis and returns a 302 without querying PostgreSQL. |
+| [Queue click analytics](app/analytics.py) | A bounded in-process queue lets redirects return without waiting for Kafka; events can be lost under pressure. |
+| [Generate Base62 Snowflake IDs](app/id_generator.py) | IDs are generated without a database sequence. Each process needs its own machine ID. |
+
+**Reported benchmark:** The earlier k6 write-up reports **875 requests/sec at 177 ms p95**
+at 100 virtual users, with one API process and a warm cache. This is a redirect-only
+result, not a link-creation benchmark or a production capacity claim.
+See [benchmark context and verification](docs/benchmark.md).
 
 ## Architecture
 
@@ -19,7 +25,7 @@ are folded back into PostgreSQL by a worker that commits offsets idempotently.
                 │   nginx   │  static frontend + reverse proxy
                 └─────┬─────┘
                       │
-              ┌───────▼────────┐        hit ──────────────► 302 (no DB, no Kafka)
+              ┌───────▼────────┐        hit ──────────────► 302 (no DB query / Kafka wait)
               │    FastAPI     │
               └───┬────────┬───┘
         miss      │        │  enqueue (never blocks)
@@ -35,54 +41,29 @@ are folded back into PostgreSQL by a worker that commits offsets idempotently.
 ## Design decisions
 
 - **Snowflake IDs, not hashes.** 41-bit timestamp + 10-bit machine ID + 12-bit sequence
-  gives roughly 4M IDs per second per node with no coordination and no collision retry
-  loop. `INSTANCE_ID` is what keeps replicas apart; a clock that moves backwards raises
-  instead of silently handing out duplicates.
-- **Base62 of the ID.** Dense, URL-safe, and reversible — the ID is the sort key, so
-  insert order and time order match.
-- **A pool that waits instead of failing.** redis-py caps its default connection pool
-  at 100 and raises `MaxConnectionsError` past it — under load that turned cache hits
-  into PostgreSQL reads. The pool is sized explicitly and callers queue briefly for a
-  connection, so a burst slows down instead of losing the cache.
+  allows up to 4,096 sequence values per node per millisecond, a format limit rather
+  than measured throughput. Unique `INSTANCE_ID` values keep replicas apart; the
+  generator rejects a backwards clock.
+- **Base62 of the ID.** Dense, URL-safe, and reversible. The numeric ID embeds a timestamp;
+  that does not guarantee global insertion order across workers.
+- **A pool that waits instead of failing immediately.** The Redis client uses an
+  explicitly sized blocking pool with a finite wait. The goal is to avoid sending
+  a burst of otherwise cacheable requests to PostgreSQL when Redis connections
+  briefly fill up.
 - **Cache-first redirects.** A hit is one Redis `GET` and a `302`; the row is only read
   from PostgreSQL on a miss, then cached for an hour.
-- **Analytics must never slow down a redirect.** Click events go into a bounded
+- **Keep broker waits off the redirect path.** Click events go into a bounded
   `asyncio.Queue` (`put_nowait`, no await) and a background loop drains them to Kafka in
-  batches every 100 ms. If the queue is full, events are dropped — a dropped click is
+  batches after a 100 ms sleep. If the queue is full, events are dropped — a dropped click is
   cheaper than a slow redirect.
-- **Idempotent consumption.** The worker batches per partition, aggregates counts, locks
-  a `consumer_offsets` row with `SELECT ... FOR UPDATE`, skips batches at or below the
-  stored offset, then commits counts and offset in one transaction before committing the
-  Kafka offset. Replays after a crash are no-ops.
-
-## Measured performance
-
-`GET /{code}` through nginx against a cache-warm stack: k6, 30 s per run, three runs per
-level, median reported. One API replica on a 12-core Docker Desktop host, seven
-containers on the same machine as the load generator.
-
-| Load | Throughput | Median | P95 |
-| --- | --- | --- | --- |
-| 50 VUs | 882 RPS | 50 ms | 113 ms |
-| 100 VUs | 875 RPS | 100 ms | 177 ms |
-
-Each request is one Redis `GET` and a non-blocking enqueue, so what saturates is the API
-process itself: a single uvicorn worker pins a core. Past that the process is the
-queue, so latency climbs while throughput holds — the signal to add replicas.
-
-Add replicas for more throughput:
-
-```bash
-docker compose up -d --scale api=3
-```
-
-nginx re-resolves `api` through Docker DNS (`resolver 127.0.0.11`, plus `resolve` on an
-upstream that keeps connections alive), so replicas can be added or replaced without
-restarting the proxy.
+- **Kafka consumer checkpoints.** The worker batches counts per partition and records
+  the last processed offset in the same database transaction as the counts. It skips
+  an entirely replayed batch; a batch that overlaps a saved offset is not fully
+  deduplicated yet. Click counts are best-effort.
 
 ## Quick start
 
-Requires Docker and Docker Compose.
+Requires Docker and Docker Compose. This is a local development stack with demo credentials; do not expose it to the public Internet.
 
 ```bash
 docker compose up --build
@@ -91,25 +72,22 @@ docker compose up --build
 Then open <http://localhost> for the web form, or use the API directly:
 
 ```bash
-# shorten
-curl -X POST http://localhost/api/shorten \
+# Create a short link
+curl -fsS -X POST http://localhost/api/shorten \
   -H 'Content-Type: application/json' \
-  -d '{"url": "https://example.com/some/long/path"}'
-# {"short_code":"Ab3xY9zQ1","short_url":"http://localhost/Ab3xY9zQ1"}
+  -d '{"url": "https://example.com/"}'
 
-# follow it (302)
-curl -i http://localhost/Ab3xY9zQ1
+# Inspect the redirect without following it. Use the returned short_code.
+curl -i "http://localhost/<short_code>"
 
-# health
-curl http://localhost/api/shorten -o /dev/null -w '%{http_code}\n'   # 405 on GET
-curl http://localhost/health
+# Liveness
+curl -fsS http://localhost/health
 ```
 
-Services and ports: nginx `80`, API `8000` (published, so `localhost:8000` works
-directly), PostgreSQL `5432`, Redis `6379`, Kafka `9094` (host listener).
-`docker compose up --scale api=3` runs three API replicas; nginx re-resolves the `api`
-service name through Docker's DNS every 10 seconds, so a recreated API container is
-picked up instead of leaving nginx pointed at a dead address.
+The default Compose configuration starts one API process. nginx supports an upstream
+with more than one replica, but the checked-in Compose file assigns a fixed host
+port and a single Snowflake machine ID. Before testing replicas, configure distinct
+machine IDs and remove or change the conflicting host-port mapping.
 
 ## API
 
@@ -163,9 +141,9 @@ python tests/test_logic.py               # 100k IDs: uniqueness + ordering
 python tests/test_snowflake_overflow.py  # sequence rollover under load
 ```
 
-Integration scripts expect the stack from `docker compose up` to be running. The smoke,
-redirection and cache scripts were run against a clean `docker compose up -d` and all
-three pass; click events written through Kafka reach PostgreSQL as `click_count`.
+Integration scripts expect the Compose stack and the Python `requests` package.
+They were not rerun in the latest verification pass. The cache behavior script
+restarts Redis, so run it only against a disposable local stack.
 
 ```bash
 python tests/smoke_test.py            # shorten + follow a redirect
@@ -176,28 +154,20 @@ python tests/spike_test.py            # burst of concurrent writes
 python tests/stress_master.py         # input validation and edge cases
 ```
 
-Load tests (k6, 500 VUs for 30 s):
-
-```bash
-k6 run k6/load_test.js     # through nginx on :80
-k6 run k6/direct_test.js   # straight to the API on :8001
-```
+To repeat the reported single-replica measurements, use the
+[benchmark procedure](docs/benchmark.md).
 
 ## Known limitations
 
-- Single-node PostgreSQL, Redis and Kafka; the `--scale api=3` path shares them, so the
-  datastores are the next bottleneck, not the API.
-- Analytics are best-effort: events are dropped when the queue is full or Kafka is
-  unreachable, by design.
-- No custom aliases, expiry, or per-user ownership yet — every code is generated.
-- `requirements.txt` is unpinned, so a fresh build resolves the newest releases. That is
-  not hypothetical: SQLAlchemy 2.1 moved the default `postgresql://` DBAPI from psycopg2
-  to psycopg v3 and the API would not start, so `app/db.py` now names the driver
-  explicitly for the sync and async engines.
-
-- One API replica (a single uvicorn process) saturates around 1,000–1,300 RPS on a
-  12-core host; throughput scales with `--scale api=N`, and the nginx configuration
-  supports replicas without pinning an address.
+- PostgreSQL, Redis, and Kafka are single-node in Compose. No verified
+  multi-replica throughput result is presented here.
+- Click counts can be lost when the queue is full or Kafka is unavailable;
+  partial replays can overcount.
+- No user ownership, custom aliases, or expiry yet. Public use would require
+  abuse controls, production authentication, and hardened service settings.
+- Runtime dependencies are not locked. The PostgreSQL driver is selected
+  explicitly in [database configuration](app/db.py), but future package
+  releases can still change clean-build behavior.
 
 ## License
 
